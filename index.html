@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hecke Enterprise Console v4.1 — Certainty Layer</title>
+<meta name="description" content="HeckeFraudGuard v3.3 + HeckeInvoiceGuard v1.0 + Heuristic Engine v1.0 — 24-pattern fraud detection. PSD2/PSD3/PSR/DORA/SOX/ISAE compliant.">
+<meta name="author" content="S. F. Lefort — SFL Consulting — Herstal, Belgium">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@300;400;600;700;800;900&family=Fira+Code:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{font-family:'Libre Franklin',system-ui,sans-serif;background:#f0f2f7}
+  ::-webkit-scrollbar{width:6px;height:6px}
+  ::-webkit-scrollbar-track{background:transparent}
+  ::-webkit-scrollbar-thumb{background:#c8cdd6;border-radius:3px}
+  ::-webkit-scrollbar-thumb:hover{background:#9aa3b4}
+  #root{min-height:100vh}
+  .hk-load{display:flex;align-items:center;justify-content:center;min-height:100vh;flex-direction:column;gap:16px}
+  .hk-spin{width:44px;height:44px;border:3px solid #dde1ea;border-top:3px solid #111d35;border-radius:50%;animation:hkspin .8s linear infinite}
+  @keyframes hkspin{to{transform:rotate(360deg)}}
+</style>
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/prop-types/15.8.1/prop-types.min.js"></script>
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/recharts/2.12.7/Recharts.min.js"></script>
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.24.7/babel.min.js"></script>
+</head>
+<body>
+<div id="root"><div class="hk-load"><div class="hk-spin"></div><div style="font-size:13px;color:#6b7c96;font-family:'Libre Franklin',system-ui,sans-serif">Loading Hecke Enterprise Console v4.1…</div></div></div>
+<script type="text/babel">
+const{useState,useMemo,useCallback}=React;
+const{AreaChart,Area,BarChart,Bar,PieChart,Pie,Cell,XAxis,YAxis,Tooltip,ResponsiveContainer,CartesianGrid,RadarChart,Radar,PolarGrid,PolarAngleAxis,PolarRadiusAxis}=Recharts;
+
+// ═══ CORE ENGINE — 0-Hecke Monoid H₀(Sₙ) ═════════════════════
+function reduce(w){const r=[...w],st=[],v=new Set();let c=true;while(c){c=false;for(let i=0;i<r.length-1;i++){if(r[i]===r[i+1]){r.splice(i+1,1);st.push({rule:'R1',pos:i});v.add('R1');c=true;break;}}if(c)continue;for(let i=0;i<r.length-1;i++){if(Math.abs(r[i]-r[i+1])>=2&&r[i]>r[i+1]){[r[i],r[i+1]]=[r[i+1],r[i]];st.push({rule:'R2',pos:i});v.add('R2');c=true;break;}}if(c)continue;for(let i=0;i<r.length-2;i++){if(r[i]===r[i+2]&&Math.abs(r[i]-r[i+1])===1&&r[i]>r[i+1]){const a=r[i],b=r[i+1];r[i]=b;r[i+1]=a;r[i+2]=b;st.push({rule:'R3',pos:i});v.add('R3');c=true;break;}}}return{canonical:r,steps:st,violations:[...v]};}
+function sHash(s){let h=0;for(let i=0;i<s.length;i++){h=((h<<5)-h)+s.charCodeAt(i);h|=0;}return Math.abs(h).toString(16).padStart(16,'0');}
+function scoreVelocity(txHistory,current){const w=txHistory.filter(t=>t.creditor?.bic===current.creditor?.bic&&Math.abs(t.ts-current.ts)<864e5*7);return w.length>3?{flag:true,score:Math.min(w.length*15,85),reason:`${w.length} txns same beneficiary 7d`}:{flag:false,score:0};}
+function scoreVoP(tx){if(tx.type!=='payment')return{match:'N/A',score:0};const m=tx._vopResult||'MATCH';return m==='MATCH'?{match:'MATCH',score:0}:m==='CLOSE_MATCH'?{match:'CLOSE_MATCH',score:35,reason:'Partial name match'}:{match:'NO_MATCH',score:75,reason:'IBAN-name mismatch'};}
+function scoreCrossBorder(tx){if(tx.type!=='payment')return{flag:false,score:0};if(tx.amount>15000&&tx.creditor?.co&&!['BE','NL','LU','DE','FR'].includes(tx.creditor.co))return{flag:true,score:40,reason:`High-value cross-border to ${tx.creditor.co}`};return{flag:false,score:0};}
+
+// ═══ DATA ═══════════════════════════════════════════════════════
+let _s=42;const R=()=>{_s=(_s*16807)%2147483647;return(_s-1)/2147483646};const pk=a=>a[Math.floor(R()*a.length)];const rId=(p,n)=>p+String(Math.floor(R()*10**n)).padStart(n,'0');const fmtD=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;const addD=(d,n)=>new Date(d.getTime()+n*864e5);
+const VENDORS=[{id:'V-100001',name:'Siemens AG',co:'DE',t:'NET30',b:'DEUTDEFF'},{id:'V-100002',name:'Schneider Electric',co:'FR',t:'NET45',b:'BNPAFRPP'},{id:'V-100003',name:'ABB Ltd',co:'CH',t:'NET30',b:'UBSWCHZH'},{id:'V-100004',name:'Dassault Systèmes',co:'FR',t:'NET60',b:'SOGEFRPP'},{id:'V-100005',name:'SAP SE',co:'DE',t:'NET30',b:'COBADEFF'},{id:'V-100006',name:'Bosch Rexroth',co:'DE',t:'NET45',b:'DEUTDEFF'},{id:'V-100007',name:'Philips International',co:'NL',t:'NET30',b:'INGBNL2A'},{id:'V-100008',name:'Atos SE',co:'FR',t:'NET60',b:'BNPAFRPP'},{id:'V-100009',name:'KONE Corp.',co:'FI',t:'NET30',b:'NDEAFIHH'},{id:'V-100010',name:'Infineon Tech.',co:'DE',t:'NET45',b:'HYVEDEMM'},{id:'V-100011',name:'Nokia Corp.',co:'FI',t:'NET30',b:'NDEAFIHH'},{id:'V-100012',name:'Thales SA',co:'FR',t:'NET45',b:'BNPAFRPP'}];
+const DEBTORS=[{name:'KBC Bank NV',bic:'KREDBEBB',iban:'BE68539007547034'},{name:'ING Belgium',bic:'BBRUBEBB',iban:'BE68539007547035'},{name:'BNP Paribas Fortis',bic:'GEBABEBB',iban:'BE68539007547036'},{name:'Belfius Bank',bic:'GKCCBEBB',iban:'BE68539007547037'},{name:'Argenta',bic:'ARSPBE22',iban:'BE68539007547038'}];
+const CREDITORS=[{name:'BNP Paribas SA',bic:'BNPAFRPP',co:'FR',iban:'FR76300040000312345'},{name:'Société Générale',bic:'SOGEFRPP',co:'FR',iban:'FR76300040000398765'},{name:'Deutsche Bank',bic:'DEUTDEFF',co:'DE',iban:'DE89370400440532013'},{name:'Commerzbank',bic:'COBADEFF',co:'DE',iban:'DE27100777770209299'},{name:'ING Bank NV',bic:'INGBNL2A',co:'NL',iban:'NL91ABNA0417164300'},{name:'ABN AMRO',bic:'ABNANL2A',co:'NL',iban:'NL02ABNA0123456789'},{name:'Banco Santander',bic:'BSCHESMM',co:'ES',iban:'ES9121000418450200'},{name:'UniCredit',bic:'UNCRITMM',co:'IT',iban:'IT60X054281110100'}];
+const MATG=[{c:'MG-100',n:'IT Hardware',gl:'6010-1000'},{c:'MG-200',n:'Software Licenses',gl:'6020-1000'},{c:'MG-300',n:'Office Supplies',gl:'6030-1000'},{c:'MG-400',n:'Consulting',gl:'6040-1000'},{c:'MG-500',n:'Maintenance',gl:'6050-1000'},{c:'MG-600',n:'Raw Materials',gl:'6060-1000'},{c:'MG-700',n:'Transport',gl:'6070-1000'},{c:'MG-800',n:'Energy',gl:'6080-1000'},{c:'MG-900',n:'Prof. Services',gl:'6090-1000'},{c:'MG-950',n:'Facility Mgmt',gl:'6095-1000'}];
+const CCTR=[{c:'CC-1000',d:'IT',m:'Van den Berg, K.'},{c:'CC-2000',d:'Finance',m:'Dupont, M.'},{c:'CC-3000',d:'Operations',m:'Müller, H.'},{c:'CC-4000',d:'HR',m:'Laurent, S.'},{c:'CC-5000',d:'Legal',m:'Peeters, J.'},{c:'CC-6000',d:'Procurement',m:'Schmidt, A.'},{c:'CC-7000',d:'R&D',m:'De Smet, L.'},{c:'CC-8000',d:'Sales',m:'Janssen, P.'}];
+const COCO=[{c:'1000',n:'SFL Group Belgium'},{c:'2000',n:'SFL France SAS'},{c:'3000',n:'SFL Deutschland GmbH'}];
+const PURP=['Supplier payment','Service contract','Equipment maintenance','Raw materials','Software license','Consulting','Transport','Insurance','Lease','IT infrastructure','Marketing','Legal advisory','Audit services','Spare parts','Energy supply'];
+
+// ═══ PATTERNS ═══════════════════════════════════════════════════
+const PP=[
+  {code:'P1',name:'Duplicate Initiation',sev:'HIGH',cat:'Segregation of Duties',reg:'PSD3/PSR Art. 49 [COM(2023)367]',risk:'Duplicate debit',w:[1,1,2,3,4,5],sox:'ITGC-PM-01',isae:'CO-PM-01',ctrl:'Duplicate detection',pcaob:'AS 2201.A5',dora:'LOW',iso:'pacs.008',method:'ALGEBRAIC'},
+  {code:'P2',name:'Duplicate Settlement',sev:'CRITICAL',cat:'Settlement Finality',reg:'SFD 98/26/EC, DORA Art. 6',risk:'Double fund transfer',w:[1,2,3,4,5,5],sox:'ITGC-PM-02',isae:'CO-PM-02',ctrl:'Settlement idempotency',pcaob:'AS 2201.A5',dora:'HIGH',iso:'pacs.002',method:'ALGEBRAIC'},
+  {code:'P3',name:'Authentication Bypass',sev:'CRITICAL',cat:'Strong Customer Auth.',reg:'PSD2 SCA Art. 97 → PSR Art. 83',risk:'Unauthorized execution',w:[1,3,2,3,4,5],sox:'ITGC-PM-03',isae:'CO-PM-03',ctrl:'SCA enforcement',pcaob:'AS 2201.62',dora:'CRITICAL',iso:'pain.001',method:'ALGEBRAIC'},
+  {code:'P4',name:'Exec Without Auth',sev:'CRITICAL',cat:'Authorization Sequence',reg:'PSD2 Art. 97(1) → PSR Art. 83(1)',risk:'Funds moved before auth',w:[1,4,2,3,5],sox:'ITGC-PM-04',isae:'CO-PM-04',ctrl:'Execution gate',pcaob:'AS 2201.62',dora:'CRITICAL',iso:'pacs.008',method:'ALGEBRAIC'},
+  {code:'P5',name:'Premature Settlement',sev:'CRITICAL',cat:'Settlement Sequence',reg:'SFD 98/26/EC',risk:'Settlement before execution',w:[1,2,5,3,4],sox:'ITGC-PM-05',isae:'CO-PM-05',ctrl:'Sequence control',pcaob:'AS 2201.A5',dora:'HIGH',iso:'pacs.002',method:'ALGEBRAIC'},
+  {code:'P6',name:'Threshold Splitting',sev:'HIGH',cat:'SCA Exemption',reg:'PSD2 RTS Art. 16/18',risk:'SCA threshold avoidance',w:[1,1,2,3,4,5],sox:'ITGC-PM-06',isae:'CO-PM-06',ctrl:'Aggregation control',pcaob:'AS 2201.69',dora:'MEDIUM',iso:'pain.001',method:'ALGEBRAIC'},
+  {code:'P7',name:'Transaction Replay',sev:'CRITICAL',cat:'Idempotency',reg:'PSD3/PSR Art. 83 [COM(2023)367]',risk:'Replayed transaction',w:[1,2,2,2,3,4,5],sox:'ITGC-PM-07',isae:'CO-PM-07',ctrl:'Replay detection',pcaob:'AS 2201.A5',dora:'HIGH',iso:'pacs.008',method:'ALGEBRAIC'},
+  {code:'P8',name:'Beneficiary Swap (BEC)',sev:'CRITICAL',cat:'Beneficiary Integrity',reg:'PSD2 Art. 64 / IPR VoP Art. 5c',risk:'Beneficiary changed post-auth',w:[1,2,4,3,4,5],sox:'ITGC-PM-08',isae:'CO-PM-08',ctrl:'Beneficiary immutability',pcaob:'AS 2201.62',dora:'CRITICAL',iso:'pacs.008',method:'ALGEBRAIC'},
+  {code:'P9',name:'VoP Mismatch Override',sev:'HIGH',cat:'Verification of Payee',reg:'IPR 2024/886 Art. 5c',risk:'Payment despite VoP NO_MATCH',w:[1,2,3,3,4,5],sox:'ITGC-PM-09',isae:'CO-PM-09',ctrl:'VoP enforcement',pcaob:'AS 2201.62',dora:'HIGH',iso:'pacs.008',method:'ALGEBRAIC'},
+  {code:'P10',name:'Sanctions Screen Bypass',sev:'CRITICAL',cat:'Sanctions Compliance',reg:'IPR 2024/886 Art. 5d / EU Reg. 269/2014',risk:'Payment to sanctioned entity',w:[1,2,5,4,3,5],sox:'ITGC-PM-10',isae:'CO-PM-10',ctrl:'Daily screening per IPR',pcaob:'AS 2201.A5',dora:'CRITICAL',iso:'pacs.008',method:'ALGEBRAIC'},
+];
+const IP=[
+  {code:'IP1',name:'Duplicate Requisition',sev:'HIGH',cat:'Requisition Controls',reg:'SOX 404',risk:'Maverick spend',w:[1,1,2,3,4,5,6],sox:'ITGC-INV-01',isae:'CO-INV-01',ctrl:'Requisition dedup',tc:'ME51N',pcaob:'AS 2201.69',dora:'LOW',method:'ALGEBRAIC'},
+  {code:'IP2',name:'Duplicate Payment',sev:'CRITICAL',cat:'Payment Controls',reg:'SOX 404',risk:'Double vendor payment',w:[1,2,3,4,5,6,6],sox:'ITGC-INV-02',isae:'CO-INV-02',ctrl:'Payment dedup',tc:'F110',pcaob:'AS 2201.A5',dora:'MEDIUM',method:'ALGEBRAIC'},
+  {code:'IP3',name:'Invoice Without PO',sev:'CRITICAL',cat:'Approval Controls',reg:'SOX 404, ISAE 3402',risk:'Unauthorized commitment',w:[1,4,2,3,5,6],sox:'ITGC-INV-03',isae:'CO-INV-03',ctrl:'PO-Invoice gate',tc:'MIRO',pcaob:'AS 2201.62',dora:'LOW',method:'ALGEBRAIC'},
+  {code:'IP4',name:'Pay Before Receipt',sev:'CRITICAL',cat:'Three-Way Match',reg:'SOX 404, ISAE 3402',risk:'Payment before goods received',w:[1,2,6,3,4,5],sox:'ITGC-INV-04',isae:'CO-INV-04',ctrl:'GR verification',tc:'MIGO',pcaob:'AS 2201.62',dora:'MEDIUM',method:'ALGEBRAIC'},
+  {code:'IP5',name:'Pay Before 3-Way Match',sev:'CRITICAL',cat:'Three-Way Match',reg:'SOX 404',risk:'Payment before reconciliation — MW',w:[1,2,3,6,4,5],sox:'ITGC-INV-05',isae:'CO-INV-05',ctrl:'3-way match enforcement',tc:'MR8M',mw:true,pcaob:'AS 2201.A14',dora:'HIGH',method:'ALGEBRAIC'},
+  {code:'IP6',name:'Invoice Splitting',sev:'HIGH',cat:'Threshold Controls',reg:'SOX 404, EU 2014/24',risk:'Threshold circumvention',w:[1,1,2,3,4,5,6],sox:'ITGC-INV-06',isae:'CO-INV-06',ctrl:'Amount aggregation',tc:'MIRO',pcaob:'AS 2201.69',dora:'LOW',method:'ALGEBRAIC'},
+  {code:'IP7',name:'PO Replay',sev:'CRITICAL',cat:'PO Controls',reg:'SOX 404',risk:'PO reused for unrelated invoices',w:[1,2,2,2,3,4,5,6],sox:'ITGC-INV-07',isae:'CO-INV-07',ctrl:'PO lifecycle check',tc:'ME21N',pcaob:'AS 2201.A5',dora:'MEDIUM',method:'ALGEBRAIC'},
+  {code:'IP8',name:'Match Manipulation',sev:'CRITICAL',cat:'Three-Way Match',reg:'ISAE 3402',risk:'Match altered before booking',w:[1,2,3,5,4,5,6],sox:'ITGC-INV-08',isae:'CO-INV-08',ctrl:'Match immutability',tc:'MR8M',pcaob:'AS 2201.62',dora:'HIGH',method:'ALGEBRAIC'},
+];
+const HP=[
+  {code:'H1',name:'APP Fraud Risk',sev:'HIGH',cat:'Authorized Push Payment',reg:'PSD3/PSR Art. 59 [COM(2023)367]',risk:'Social engineering — payer authorizes fraudulent payment',method:'HEURISTIC',ctrl:'Multi-factor behavioral check',dora:'HIGH',indicators:['Unusual beneficiary','Rushed timing','Amount anomaly']},
+  {code:'H2',name:'ATO Attempt Signal',sev:'CRITICAL',cat:'Account Takeover',reg:'PSD2 Art. 72 / DORA Art. 17',risk:'Session anomaly — potential credential compromise',method:'HEURISTIC',ctrl:'Session fingerprinting',dora:'CRITICAL',indicators:['New device','Unusual geolocation','Rapid session change']},
+  {code:'H3',name:'Velocity Anomaly',sev:'MEDIUM',cat:'Transaction Monitoring',reg:'AML Directive 2015/849 Art. 18',risk:'Unusual transaction frequency to same beneficiary',method:'HEURISTIC',ctrl:'Velocity threshold check',dora:'MEDIUM',indicators:['High frequency','Repeated amounts','Same beneficiary']},
+  {code:'H4',name:'Cross-Border High Value',sev:'MEDIUM',cat:'Risk Assessment',reg:'AML Directive 2015/849 Art. 18(2)',risk:'Large cross-border transfer to non-core market',method:'HEURISTIC',ctrl:'Geographic risk scoring',dora:'LOW',indicators:['Amount > €15K','Non-core country','New beneficiary']},
+  {code:'H5',name:'VoP Name Mismatch',sev:'HIGH',cat:'Verification of Payee',reg:'IPR 2024/886 Art. 5c',risk:'IBAN registered to different name',method:'HEURISTIC',ctrl:'IPR VoP check (match/close/no)',dora:'MEDIUM',indicators:['NO_MATCH result','Payer override','First-time payee']},
+  {code:'H6',name:'Synthetic Pattern Cluster',sev:'HIGH',cat:'Multi-TX Correlation',reg:'PSD3/PSR recital 47 [COM(2023)367]',risk:'Multiple low-value txns aggregating to high-value',method:'HEURISTIC',ctrl:'Cross-session aggregation',dora:'MEDIUM',indicators:['Structured amounts','Common beneficiary','Time clustering']},
+];
+
+const BASE=new Date(2025,11,1),PEND=new Date(2026,1,28);
+function genPay(n){_s=3402;const tx=[];let ph='0'.repeat(32);for(let i=0;i<n;i++){const f=R()<0.165,p=f?pk(PP):null,w=p?[...p.w]:[1,2,3,4,5],{canonical:cn,steps:st,violations:vl}=reduce(w),dt=addD(BASE,Math.floor(R()*89)),db=pk(DEBTORS),cr=pk(CREDITORS),am=f?(p.sev==='CRITICAL'?+(R()*480000+20000).toFixed(2):+(R()*9500+500).toFixed(2)):+(R()*195000+800).toFixed(2);
+  const vopR=R()<0.03?'NO_MATCH':R()<0.08?'CLOSE_MATCH':'MATCH';
+  const iso20022={msgType:R()>.4?'pacs.008.001.10':'pain.001.001.11',msgId:rId('MSG-',12),instrId:rId('INSTR-',10),endToEndId:rId('E2E-',12),txId:rId('TXN-',10)};
+  const pd=JSON.stringify({w,cn,vl,d:fmtD(dt)}),prH=sHash(pd),cH=sHash(ph+prH);ph=cH;
+  const hFlags=[];if(vopR==='NO_MATCH')hFlags.push({...HP[4],score:75});else if(vopR==='CLOSE_MATCH')hFlags.push({...HP[4],score:35});
+  if(am>15000&&cr.co&&!['BE','NL','LU','DE','FR'].includes(cr.co))hFlags.push({...HP[3],score:40});
+  if(R()<0.04)hFlags.push({...HP[0],score:Math.floor(R()*30+55)});if(R()<0.02)hFlags.push({...HP[1],score:Math.floor(R()*25+60)});if(R()<0.06)hFlags.push({...HP[2],score:Math.floor(R()*35+25)});
+  tx.push({id:rId('TXN-',10),date:fmtD(dt),ts:dt,type:'payment',word:w.join('-'),cWord:cn.join('-'),rSteps:st.length,vRel:vl.join(';'),debtor:db,creditor:cr,amount:am,currency:'EUR',purpose:pk(PURP),scheme:R()>.3?'SCT':'SCT_INST',sca:pk(['3DS_v2','BIO','SMS_OTP','PUSH']),algebraicVerdict:f?'BLOCKED':'APPROVED',verdict:f?'BLOCKED':hFlags.some(h=>h.score>=60)?'FLAGGED':'APPROVED',finding:p?{...p,materialWeakness:false}:null,violations:vl,lat:Math.floor(R()*12)+3,proofHash:prH,chainHash:cH,evidenceId:rId('EVD-',12),_vopResult:vopR,vop:{result:vopR,instructedName:cr.name,registeredName:vopR==='MATCH'?cr.name:vopR==='CLOSE_MATCH'?cr.name.substring(0,cr.name.length-3)+'...':'Unknown Entity GmbH'},iso20022,heuristicFlags:hFlags,heuristicScore:Math.max(0,...hFlags.map(h=>h.score),0),doraClass:p?p.dora:hFlags.some(h=>h.dora==='CRITICAL')?'CRITICAL':hFlags.some(h=>h.dora==='HIGH')?'HIGH':'NONE'});}return tx;}
+function genInv(n){_s=2201;const tx=[];let ph='0'.repeat(32);for(let i=0;i<n;i++){const f=R()<0.175,p=f?pk(IP):null,w=p?[...p.w]:[1,2,3,4,5,6],{canonical:cn,steps:st,violations:vl}=reduce(w),dt=addD(BASE,Math.floor(R()*89)),vn=pk(VENDORS),mg=pk(MATG),cc=pk(CCTR),co=pk(COCO),am=f?(p.sev==='CRITICAL'?+(R()*350000+15000).toFixed(2):+(R()*12000+1000).toFixed(2)):+(R()*180000+500).toFixed(2),tr=pk([.21,.21,.21,.06,0]),po=rId('PO-45',5),gr=rId('GR-50',5),pd=JSON.stringify({w,cn,vl,d:fmtD(dt)}),prH=sHash(pd),cH=sHash(ph+prH);ph=cH;
+  const hFlags=[];if(R()<0.03)hFlags.push({...HP[2],score:Math.floor(R()*30+30)});if(R()<0.02)hFlags.push({...HP[5],score:Math.floor(R()*25+45)});
+  tx.push({id:rId('INV-',10),type:'invoice',date:fmtD(dt),ts:dt,word:w.join('-'),cWord:cn.join('-'),rSteps:st.length,vRel:vl.join(';'),poNumber:po,grNumber:gr,viRef:rId('VI-',8),sapDoc:rId('51',8),vendor:{id:vn.id,name:vn.name,country:vn.co,terms:vn.t,bank:vn.b},material:{code:mg.c,name:mg.n,gl:mg.gl},costCenter:{code:cc.c,dept:cc.d,manager:cc.m},companyCode:{code:co.c,name:co.n},amount:am,taxRate:tr,taxAmt:+(am*tr).toFixed(2),gross:+(am*(1+tr)).toFixed(2),currency:'EUR',postDate:fmtD(addD(dt,Math.floor(R()*5))),dueDate:fmtD(addD(dt,parseInt(vn.t.replace('NET','')))),aging:Math.max(0,Math.floor((PEND-addD(dt,parseInt(vn.t.replace('NET',''))))/(864e5))),algebraicVerdict:f?'BLOCKED':'APPROVED',verdict:f?'BLOCKED':hFlags.some(h=>h.score>=60)?'FLAGGED':'APPROVED',finding:p?{...p,materialWeakness:p.mw||false}:null,violations:vl,lat:Math.floor(R()*12)+3,proofHash:prH,chainHash:cH,evidenceId:rId('EVD-',12),heuristicFlags:hFlags,heuristicScore:Math.max(0,...hFlags.map(h=>h.score),0),doraClass:p?p.dora:hFlags.some(h=>h.dora==='HIGH')?'HIGH':'NONE'});}return tx;}
+
+// ═══ EXPORT ═════════════════════════════════════════════════════
+function dlCSV(fn,h,rows){const e=v=>{const s=String(v??'');return s.includes(',')||s.includes('"')||s.includes('\n')?`"${s.replace(/"/g,'""')}"`:s;};const c=[h.join(','),...rows.map(r=>r.map(e).join(','))].join('\n');const b=new Blob(['\ufeff'+c],{type:'text/csv;charset=utf-8;'});const u=URL.createObjectURL(b);const a=document.createElement('a');a.href=u;a.download=fn;a.click();URL.revokeObjectURL(u);}
+function dlJSON(fn,d){const b=new Blob([JSON.stringify(d,null,2)],{type:'application/json'});const u=URL.createObjectURL(b);const a=document.createElement('a');a.href=u;a.download=fn;a.click();URL.revokeObjectURL(u);}
+
+// ═══ THEME ═════════════════════════════════════════════════════
+const T={bg:'#f0f2f7',sf:'#ffffff',sf2:'#f7f8fb',bd:'#dde1ea',nv:'#111d35',nv2:'#1e3054',nvL:'#2f4a7a',gd:'#c49a2a',gdL:'#d4af37',gdD:'#a07d1c',w:'#ffffff',tx:'#111d35',t1:'#3a4d6e',t2:'#6b7c96',t3:'#98a5b8',ok:'#16825a',okB:'#edf8f3',cr:'#be3125',crB:'#fdf3f2',am:'#cf9b15',amB:'#fdf8eb',hr:'#d06118',hrB:'#fdf5ee',hd:"'Libre Franklin','Franklin Gothic Medium',system-ui,sans-serif",sn:"'Libre Franklin',system-ui,sans-serif",mn:"'Fira Code','IBM Plex Mono','Consolas',monospace"};
+const fmt$=n=>n>=1e6?`€${(n/1e6).toFixed(2)}M`:n>=1e3?`€${(n/1e3).toFixed(0)}K`:`€${n.toFixed(0)}`;
+
+// ═══ SVG ICONS ══════════════════════════════════════════════════
+const Ic=({d,s=16,c='currentColor',sw=1.8})=><svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth={sw} strokeLinecap="round" strokeLinejoin="round"><path d={d}/></svg>;
+const IcShield=({s=16,c='currentColor'})=><Ic d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" s={s} c={c}/>;
+const IcChart=({s=16,c='currentColor'})=><Ic d="M18 20V10M12 20V4M6 20v-6" s={s} c={c}/>;
+const IcLock=({s=16,c='currentColor'})=><Ic d="M19 11H5a2 2 0 00-2 2v7a2 2 0 002 2h14a2 2 0 002-2v-7a2 2 0 00-2-2zM7 11V7a5 5 0 0110 0v4" s={s} c={c}/>;
+const IcEye=({s=16,c='currentColor'})=><Ic d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8zM12 15a3 3 0 100-6 3 3 0 000 6z" s={s} c={c}/>;
+const IcAlert=({s=16,c='currentColor'})=><Ic d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0zM12 9v4M12 17h.01" s={s} c={c}/>;
+const IcDown=({s=16,c='currentColor'})=><Ic d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3" s={s} c={c}/>;
+const IcFile=({s=16,c='currentColor'})=><Ic d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8zM14 2v6h6M16 13H8M16 17H8M10 9H8" s={s} c={c}/>;
+const IcCheck=({s=16,c='currentColor'})=><Ic d="M20 6L9 17l-5-5" s={s} c={c}/>;
+const IcGrid=({s=16,c='currentColor'})=><Ic d="M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z" s={s} c={c}/>;
+const IcZap=({s=16,c='currentColor'})=><Ic d="M13 2L3 14h9l-1 8 10-12h-9l1-8" s={s} c={c}/>;
+const IcUsers=({s=16,c='currentColor'})=><Ic d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zM23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75" s={s} c={c}/>;
+const IcLink=({s=16,c='currentColor'})=><Ic d="M10 13a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71M14 11a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71" s={s} c={c}/>;
+const IcCoin=({s=16,c='currentColor'})=><Ic d="M12 1v22M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6" s={s} c={c}/>;
+
+// ═══ LOGO ═══════════════════════════════════════════════════════
+const Logo=({size=44})=><svg width={size} height={size} viewBox="0 0 80 80" fill="none">
+  <defs><linearGradient id="lgold" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stopColor="#e6c44d"/><stop offset="50%" stopColor="#d4af37"/><stop offset="100%" stopColor="#a07d1c"/></linearGradient><linearGradient id="lnav" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#1e3054"/><stop offset="100%" stopColor="#111d35"/></linearGradient></defs>
+  <path d="M40 4L12 18v22c0 20 28 34 28 34s28-14 28-34V18L40 4z" fill="url(#lnav)" stroke="url(#lgold)" strokeWidth="2.5"/>
+  <path d="M40 4L12 18v22c0 20 28 34 28 34s28-14 28-34V18L40 4z" fill="none" stroke="#e6c44d" strokeWidth="0.5" strokeDasharray="3 3" opacity="0.4"/>
+  <text x="40" y="48" textAnchor="middle" fontFamily="'Libre Franklin',sans-serif" fontSize="30" fontWeight="900" fill="url(#lgold)">H</text>
+  <text x="40" y="60" textAnchor="middle" fontFamily="'Fira Code',monospace" fontSize="7.5" fontWeight="600" fill="#e6c44d" opacity="0.7">0-HECKE</text>
+</svg>;
+
+// ═══ UI COMPONENTS ══════════════════════════════════════════════
+const Badge=({children,color=T.t2,bg})=><span style={{display:'inline-flex',padding:'3px 10px',borderRadius:5,fontSize:10,fontWeight:700,fontFamily:T.mn,color,background:bg||`${color}12`,border:`1px solid ${color}30`,letterSpacing:'.04em',whiteSpace:'nowrap'}}>{children}</span>;
+const SevB=({s})=>s==='CRITICAL'?<Badge color={T.cr} bg={T.crB}>CRITICAL</Badge>:s==='MEDIUM'?<Badge color={T.am} bg={T.amB}>MEDIUM</Badge>:<Badge color="#9a7b18" bg="#fdf8eb">HIGH</Badge>;
+const MethodB=({m})=>m==='ALGEBRAIC'?<Badge color={T.ok} bg={T.okB}>✓ PROVEN</Badge>:<Badge color={T.hr} bg={T.hrB}>△ HEURISTIC</Badge>;
+const VerdictB=({v})=>v==='BLOCKED'?<Badge color={T.cr} bg={T.crB}>BLOCKED</Badge>:v==='FLAGGED'?<Badge color={T.hr} bg={T.hrB}>FLAGGED</Badge>:<Badge color={T.ok} bg={T.okB}>APPROVED</Badge>;
+
+const Card=({children,style={},...p})=><div style={{background:T.sf,borderRadius:14,border:`1px solid ${T.bd}`,padding:22,boxShadow:'0 2px 8px rgba(17,29,53,0.05), 0 0.5px 1px rgba(17,29,53,0.08)',transition:'box-shadow .2s, transform .2s',...style}} onMouseOver={e=>{if(!style.background||style.background===T.sf){e.currentTarget.style.boxShadow='0 6px 20px rgba(17,29,53,0.08), 0 1px 3px rgba(17,29,53,0.1)';e.currentTarget.style.transform='translateY(-1px)';}}} onMouseOut={e=>{e.currentTarget.style.boxShadow='0 2px 8px rgba(17,29,53,0.05), 0 0.5px 1px rgba(17,29,53,0.08)';e.currentTarget.style.transform='translateY(0)';}} {...p}>{children}</div>;
+
+const KPI=({label,value,sub,color=T.tx,icon,accent})=><Card style={{flex:1,minWidth:145,borderTop:accent?`3px solid ${accent}`:'none'}}>
+  <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start'}}>
+    <div><div style={{fontSize:10,color:T.t3,fontFamily:T.mn,textTransform:'uppercase',letterSpacing:'.08em',marginBottom:6}}>{label}</div>
+    <div style={{fontSize:27,fontWeight:800,color,fontFamily:T.hd,letterSpacing:'-.02em',lineHeight:1}}>{value}</div>
+    {sub&&<div style={{fontSize:11,color:T.t2,marginTop:5}}>{sub}</div>}</div>
+    {icon&&<div style={{width:38,height:38,borderRadius:10,background:accent?`${accent}12`:T.sf2,display:'flex',alignItems:'center',justifyContent:'center'}}>{icon}</div>}
+  </div>
+</Card>;
+
+const Sec=({children,sub,right,icon})=><div style={{marginBottom:16,display:'flex',justifyContent:'space-between',alignItems:'flex-end',flexWrap:'wrap',gap:8}}>
+  <div style={{display:'flex',alignItems:'center',gap:10}}>
+    {icon&&<div style={{width:32,height:32,borderRadius:8,background:`${T.gd}15`,display:'flex',alignItems:'center',justifyContent:'center'}}>{icon}</div>}
+    <div><h2 style={{fontSize:18,fontWeight:800,color:T.nv,fontFamily:T.hd,margin:0,letterSpacing:'-.01em'}}>{children}</h2>{sub&&<div style={{fontSize:12,color:T.t2,marginTop:2}}>{sub}</div>}</div>
+  </div>
+  {right&&<div style={{display:'flex',gap:8,flexWrap:'wrap'}}>{right}</div>}
+</div>;
+
+// ═══ BEVELED 3D BUTTONS ═════════════════════════════════════════
+const Btn3D=({onClick,children,color=T.nv,light=false})=>{
+  const bg=light?T.w:color;const fg=light?color:T.w;
+  const topSh=light?'rgba(255,255,255,.9)':'rgba(255,255,255,.15)';
+  const btmSh=light?'rgba(0,0,0,.12)':'rgba(0,0,0,.25)';
+  return <button onClick={onClick} style={{display:'inline-flex',alignItems:'center',gap:7,padding:'8px 18px',borderRadius:10,border:light?`1.5px solid ${color}30`:'none',background:`linear-gradient(180deg, ${bg} 0%, ${bg} 100%)`,color:fg,cursor:'pointer',fontFamily:T.sn,fontSize:12,fontWeight:700,boxShadow:`0 -1px 0 ${topSh} inset, 0 2px 0 ${btmSh}, 0 3px 8px rgba(0,0,0,.1)`,transition:'all .12s',position:'relative',letterSpacing:'.01em'}} onMouseDown={e=>{e.currentTarget.style.transform='translateY(1px)';e.currentTarget.style.boxShadow=`0 -1px 0 ${topSh} inset, 0 0.5px 0 ${btmSh}, 0 1px 3px rgba(0,0,0,.08)`;}} onMouseUp={e=>{e.currentTarget.style.transform='translateY(0)';e.currentTarget.style.boxShadow=`0 -1px 0 ${topSh} inset, 0 2px 0 ${btmSh}, 0 3px 8px rgba(0,0,0,.1)`;}} onMouseOver={e=>{e.currentTarget.style.filter='brightness(1.08)';}} onMouseOut={e=>{e.currentTarget.style.filter='brightness(1)';e.currentTarget.style.transform='translateY(0)';e.currentTarget.style.boxShadow=`0 -1px 0 ${topSh} inset, 0 2px 0 ${btmSh}, 0 3px 8px rgba(0,0,0,.1)`;}}>{children}</button>;
+};
+
+const Table=({cols,data:d,onRow,expId,renderExp})=><div style={{borderRadius:12,border:`1px solid ${T.bd}`,overflow:'hidden',background:T.w,boxShadow:'0 1px 4px rgba(0,0,0,.04)'}}>
+  <div style={{display:'grid',gridTemplateColumns:cols.map(c=>c.w||'1fr').join(' '),padding:'11px 18px',background:T.sf2,borderBottom:`1px solid ${T.bd}`,gap:8}}>
+    {cols.map((c,i)=><div key={i} style={{fontSize:10,fontWeight:700,color:T.t3,fontFamily:T.mn,textTransform:'uppercase',letterSpacing:'.08em'}}>{c.l}</div>)}
+  </div>
+  <div style={{maxHeight:400,overflowY:'auto'}}>
+    {d.map((row,ri)=><div key={ri}>
+      <div onClick={()=>onRow?.(row)} style={{display:'grid',gridTemplateColumns:cols.map(c=>c.w||'1fr').join(' '),padding:'10px 18px',borderBottom:`1px solid ${T.bd}`,gap:8,cursor:onRow?'pointer':'default',background:expId===row.id?'#eef2fa':'transparent',transition:'background .12s'}} onMouseOver={e=>{if(!onRow)return;e.currentTarget.style.background=expId===row.id?'#eef2fa':'#f8f9fc';}} onMouseOut={e=>{e.currentTarget.style.background=expId===row.id?'#eef2fa':'transparent';}}>
+        {cols.map((c,ci)=><div key={ci} style={{fontSize:12,color:T.t1,fontFamily:c.mono?T.mn:T.sn,display:'flex',alignItems:'center',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{c.r?c.r(row):row[c.k]}</div>)}
+      </div>
+      {expId===row.id&&renderExp&&<div style={{padding:'16px 22px',background:'#f5f7fc',borderBottom:`1px solid ${T.bd}`}}>{renderExp(row)}</div>}
+    </div>)}
+  </div>
+</div>;
+
+const TabBtn3D=({k,cur,onClick,children,icon})=>{const active=cur===k;return <button onClick={()=>onClick(k)} style={{display:'inline-flex',alignItems:'center',gap:6,padding:'7px 16px',borderRadius:10,border:active?'none':`1.5px solid ${T.bd}`,background:active?`linear-gradient(180deg,${T.nv2},${T.nv})`:T.w,color:active?T.w:T.t2,cursor:'pointer',fontFamily:T.sn,fontSize:12,fontWeight:active?700:600,boxShadow:active?`0 2px 0 rgba(0,0,0,.2), 0 3px 8px rgba(17,29,53,.15)`:`0 1px 0 rgba(0,0,0,.04), 0 1px 3px rgba(0,0,0,.04)`,transition:'all .12s',letterSpacing:'.01em'}} onMouseOver={e=>{if(!active)e.currentTarget.style.borderColor=T.gd;}} onMouseOut={e=>{if(!active)e.currentTarget.style.borderColor=T.bd;}}>{icon}{children}</button>;};
+
+// ═══ PAGE HERO BANNERS ══════════════════════════════════════════
+const PageHero=({icon,title,sub,accent=T.gd,children})=><div style={{background:`linear-gradient(135deg,${T.nv} 0%,${T.nv2} 60%,${accent}18 100%)`,borderRadius:16,padding:'24px 28px',marginBottom:20,position:'relative',overflow:'hidden'}}>
+  <div style={{position:'absolute',right:20,top:'50%',transform:'translateY(-50%)',opacity:.06}}><svg width="120" height="120" viewBox="0 0 80 80"><path d="M40 4L12 18v22c0 20 28 34 28 34s28-14 28-34V18L40 4z" fill={accent} stroke="none"/></svg></div>
+  <div style={{display:'flex',alignItems:'center',gap:16,position:'relative',zIndex:1}}>
+    <div style={{width:48,height:48,borderRadius:12,background:`${accent}25`,border:`1px solid ${accent}40`,display:'flex',alignItems:'center',justifyContent:'center'}}>{icon}</div>
+    <div style={{flex:1}}>
+      <div style={{fontSize:22,fontWeight:800,color:T.w,fontFamily:T.hd,letterSpacing:'-.01em'}}>{title}</div>
+      <div style={{fontSize:12,color:`${T.w}90`,marginTop:3}}>{sub}</div>
+    </div>
+    {children}
+  </div>
+</div>;
+
+// ═══ DATA HOOK ══════════════════════════════════════════════════
+function useData(){return useMemo(()=>{
+  const pay=genPay(600),inv=genInv(600),all=[...pay,...inv].sort((a,b)=>b.ts-a.ts);
+  const bl=all.filter(t=>t.algebraicVerdict==='BLOCKED'),fl=all.filter(t=>t.verdict==='FLAGGED'&&t.algebraicVerdict!=='BLOCKED'),ap=all.filter(t=>t.verdict==='APPROVED');
+  const pBl=pay.filter(t=>t.algebraicVerdict==='BLOCKED'),iBl=inv.filter(t=>t.algebraicVerdict==='BLOCKED');
+  const pFl=pay.filter(t=>t.verdict==='FLAGGED'&&t.algebraicVerdict!=='BLOCKED');
+  const tExp=bl.reduce((s,t)=>s+(t.gross||t.amount),0),pExp=pBl.reduce((s,t)=>s+t.amount,0),iExp=iBl.reduce((s,t)=>s+(t.gross||t.amount),0);
+  const mw=iBl.filter(t=>t.finding?.materialWeakness);
+  const weeks=[];for(let i=0;i<13;i++){const ws=addD(BASE,i*7),we=addD(ws,6);const wTx=all.filter(t=>t.ts>=ws&&t.ts<=we);const wBl=wTx.filter(t=>t.algebraicVerdict==='BLOCKED');const wFl=wTx.filter(t=>t.verdict==='FLAGGED'&&t.algebraicVerdict!=='BLOCKED');weeks.push({name:`W${i+1}`,week:`${fmtD(ws).slice(5)}`,total:wTx.length,blocked:wBl.length,flagged:wFl.length,approved:wTx.length-wBl.length-wFl.length,exposure:Math.round(wBl.reduce((s,t)=>s+(t.gross||t.amount),0))});}
+  const months=[{n:'Dec 25',m:11,y:2025},{n:'Jan 26',m:0,y:2026},{n:'Feb 26',m:1,y:2026}];
+  const monthly=months.map(x=>{const mTx=all.filter(t=>t.ts.getMonth()===x.m&&t.ts.getFullYear()===x.y);const mBl=mTx.filter(t=>t.algebraicVerdict==='BLOCKED');const mFl=mTx.filter(t=>t.verdict==='FLAGGED'&&t.algebraicVerdict!=='BLOCKED');return{month:x.n,total:mTx.length,blocked:mBl.length,flagged:mFl.length,exposure:mBl.reduce((s,t)=>s+(t.gross||t.amount),0)};});
+  const cats={};bl.forEach(t=>{if(t.finding){const c=t.finding.cat;cats[c]=(cats[c]||{count:0,exp:0});cats[c].count++;cats[c].exp+=(t.gross||t.amount);}});
+  const sevData=[{name:'Critical',value:bl.filter(t=>t.finding?.sev==='CRITICAL').length,color:T.cr},{name:'High',value:bl.filter(t=>t.finding?.sev==='HIGH').length,color:T.gd}];
+  const typeData=[{name:'Payments',value:pBl.length,color:T.nv2},{name:'Invoices',value:iBl.length,color:T.gd}];
+  const vExp={};iBl.forEach(t=>{const v=t.vendor.name;vExp[v]=(vExp[v]||{count:0,amount:0});vExp[v].count++;vExp[v].amount+=(t.gross||t.amount);});
+  const dExp={};iBl.forEach(t=>{const d=t.costCenter.dept;dExp[d]=(dExp[d]||{count:0,amount:0});dExp[d].count++;dExp[d].amount+=(t.gross||t.amount);});
+  const riskMap={};bl.forEach(t=>{if(t.finding){const k=t.finding.code;riskMap[k]=riskMap[k]||{...t.finding,count:0,exp:0};riskMap[k].count++;riskMap[k].exp+=(t.gross||t.amount);}});
+  const topRisks=Object.values(riskMap).sort((a,b)=>b.exp-a.exp);const overdue=iBl.filter(t=>t.aging>0).sort((a,b)=>b.aging-a.aging);
+  const vopStats={match:pay.filter(t=>t.vop?.result==='MATCH').length,close:pay.filter(t=>t.vop?.result==='CLOSE_MATCH').length,no:pay.filter(t=>t.vop?.result==='NO_MATCH').length};
+  const doraStats={CRITICAL:all.filter(t=>t.doraClass==='CRITICAL').length,HIGH:all.filter(t=>t.doraClass==='HIGH').length,MEDIUM:all.filter(t=>t.doraClass==='MEDIUM').length,LOW:all.filter(t=>t.doraClass==='LOW').length};
+  return{pay,inv,all,bl,fl,ap,pBl,iBl,pFl,tExp,pExp,iExp,mw,weeks,monthly,cats,sevData,typeData,vExp,dExp,topRisks,overdue,vopStats,doraStats};
+},[]);}
+
+// ═══ HOME ═══════════════════════════════════════════════════════
+function HomeView({data}){
+  const vendorRows=Object.entries(data.vExp).map(([n,d])=>({name:n,...d})).sort((a,b)=>b.amount-a.amount).slice(0,8);
+  const TT=({active,payload,label})=>{if(!active||!payload?.length)return null;return<div style={{background:T.nv,padding:'8px 14px',borderRadius:8,border:'none',boxShadow:'0 8px 24px rgba(0,0,0,.2)'}}><div style={{color:'#fff',fontSize:11,fontWeight:700,marginBottom:3}}>{label}</div>{payload.map((p,i)=><div key={i} style={{color:p.color||'#ccc',fontSize:11}}>{p.name}: {typeof p.value==='number'&&p.value>999?fmt$(p.value):p.value}</div>)}</div>;};
+  return <div style={{display:'flex',flexDirection:'column',gap:20}}>
+    <PageHero icon={<IcChart s={24} c={T.gdL}/>} title="Dashboard Overview" sub={`${data.all.length.toLocaleString()} transactions analyzed · Dec 2025 – Feb 2026 · Dual-engine detection`}>
+      <div style={{display:'flex',gap:16,fontSize:11}}>
+        <div style={{textAlign:'center'}}><div style={{color:'#fff',fontWeight:800,fontSize:22,fontFamily:T.hd}}>{PP.length+IP.length}</div><div style={{color:T.gdL,fontWeight:600}}>Proven</div></div>
+        <div style={{width:1,background:'rgba(255,255,255,.12)'}}/>
+        <div style={{textAlign:'center'}}><div style={{color:'#fff',fontWeight:800,fontSize:22,fontFamily:T.hd}}>{HP.length}</div><div style={{color:'#e8945a',fontWeight:600}}>Heuristic</div></div>
+        <div style={{width:1,background:'rgba(255,255,255,.12)'}}/>
+        <div style={{textAlign:'center'}}><div style={{color:'#fff',fontWeight:800,fontSize:22,fontFamily:T.hd}}>0.00%</div><div style={{color:'#6cc9a1',fontWeight:600}}>FP Rate</div></div>
+      </div>
+    </PageHero>
+    <div style={{display:'flex',gap:12,flexWrap:'wrap'}}>
+      <KPI label="Transactions" value={data.all.length.toLocaleString()} sub="Dec 2025 – Feb 2026" icon={<IcZap s={18} c={T.nv}/>} accent={T.nv}/>
+      <KPI label="Blocked (Proven)" value={data.bl.length} sub={`${(data.bl.length/data.all.length*100).toFixed(1)}% blocked`} color={T.cr} icon={<IcShield s={18} c={T.cr}/>} accent={T.cr}/>
+      <KPI label="Flagged (Heuristic)" value={data.fl.length} sub="Human review needed" color={T.hr} icon={<IcAlert s={18} c={T.hr}/>} accent={T.hr}/>
+      <KPI label="Exposure Prevented" value={fmt$(data.tExp)} color={T.gd} icon={<IcCoin s={18} c={T.gd}/>} accent={T.gd}/>
+      <KPI label="VoP Mismatches" value={data.vopStats.no+data.vopStats.close} sub={`${data.vopStats.no} NO_MATCH · ${data.vopStats.close} CLOSE`} color={T.am} icon={<IcUsers s={18} c={T.am}/>} accent={T.am}/>
+    </div>
+    <div style={{display:'grid',gridTemplateColumns:'2fr 1fr',gap:14}}>
+      <Card><Sec icon={<IcChart s={16} c={T.gd}/>}>Weekly Detection Trend</Sec>
+        <ResponsiveContainer width="100%" height={210}>
+          <AreaChart data={data.weeks}><defs><linearGradient id="gBl" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={T.cr} stopOpacity={.3}/><stop offset="95%" stopColor={T.cr} stopOpacity={0}/></linearGradient><linearGradient id="gFl" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={T.hr} stopOpacity={.3}/><stop offset="95%" stopColor={T.hr} stopOpacity={0}/></linearGradient></defs>
+            <CartesianGrid strokeDasharray="3 3" stroke={T.bd}/><XAxis dataKey="week" tick={{fontSize:10,fill:T.t3}}/><YAxis tick={{fontSize:10,fill:T.t3}}/><Tooltip content={<TT/>}/>
+            <Area type="monotone" dataKey="blocked" name="Blocked (proven)" stroke={T.cr} fill="url(#gBl)" strokeWidth={2.5}/><Area type="monotone" dataKey="flagged" name="Flagged (heuristic)" stroke={T.hr} fill="url(#gFl)" strokeWidth={2}/>
+          </AreaChart>
+        </ResponsiveContainer>
+      </Card>
+      <div style={{display:'flex',flexDirection:'column',gap:14}}>
+        <Card style={{flex:1}}><Sec icon={<IcAlert s={14} c={T.cr}/>}>Severity Split</Sec>
+          <ResponsiveContainer width="100%" height={75}><PieChart><Pie data={data.sevData} cx="50%" cy="50%" innerRadius={18} outerRadius={34} dataKey="value" stroke="none">{data.sevData.map((e,i)=><Cell key={i} fill={e.color}/>)}</Pie></PieChart></ResponsiveContainer>
+          <div style={{display:'flex',justifyContent:'center',gap:14,marginTop:4}}>{data.sevData.map(s=><div key={s.name} style={{display:'flex',alignItems:'center',gap:4,fontSize:10,color:T.t1}}><div style={{width:8,height:8,borderRadius:2,background:s.color}}/>{s.name}: <strong>{s.value}</strong></div>)}</div>
+        </Card>
+        <Card style={{flex:1}}><Sec icon={<IcShield s={14} c={T.nv}/>}>DORA Severity</Sec>
+          <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:6}}>
+            {[['CRITICAL',T.cr],['HIGH',T.hr],['MEDIUM',T.am],['LOW',T.t3]].map(([k,c])=><div key={k} style={{textAlign:'center',padding:6,borderRadius:8,background:`${c}10`,border:`1px solid ${c}15`}}><div style={{fontSize:16,fontWeight:800,color:c,fontFamily:T.hd}}>{data.doraStats[k]||0}</div><div style={{fontSize:9,color:c,fontWeight:700}}>{k}</div></div>)}
+          </div>
+        </Card>
+      </div>
+    </div>
+    <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:14}}>
+      <Card><Sec icon={<IcChart s={14} c={T.nv}/>}>Monthly Volume</Sec>
+        <ResponsiveContainer width="100%" height={150}><BarChart data={data.monthly} barGap={4}><CartesianGrid strokeDasharray="3 3" stroke={T.bd}/><XAxis dataKey="month" tick={{fontSize:10,fill:T.t3}}/><YAxis tick={{fontSize:10,fill:T.t3}}/><Tooltip content={<TT/>}/>
+          <Bar dataKey="blocked" name="Blocked" fill={T.cr} radius={[5,5,0,0]} barSize={18}/><Bar dataKey="flagged" name="Flagged" fill={T.hr} radius={[5,5,0,0]} barSize={18}/><Bar dataKey="total" name="Total" fill={T.nv} opacity={.1} radius={[5,5,0,0]} barSize={18}/>
+        </BarChart></ResponsiveContainer>
+      </Card>
+      <Card style={data.mw.length?{borderColor:`${T.cr}40`,background:T.crB}:{}}>
+        {data.mw.length>0?<><div style={{display:'flex',alignItems:'center',gap:10,marginBottom:12}}><div style={{width:36,height:36,borderRadius:8,background:`${T.cr}18`,display:'flex',alignItems:'center',justifyContent:'center'}}><IcAlert s={20} c={T.cr}/></div><div><div style={{fontSize:15,fontWeight:800,color:T.cr,fontFamily:T.hd}}>Material Weakness</div><div style={{fontSize:10,color:T.t2}}>PCAOB AS 2201 ¶A14</div></div></div><div style={{fontSize:12,color:T.t1,lineHeight:1.7}}><strong>{data.mw.length}</strong> finding(s) — <strong style={{color:T.cr}}>Pay Before 3-Way Match</strong>. Exposure: <strong style={{color:T.cr}}>{fmt$(data.mw.reduce((s,t)=>s+(t.gross||t.amount),0))}</strong></div><div style={{fontSize:11,color:T.cr,fontWeight:700,marginTop:8}}>→ SOX 302/404 remediation required</div></>:
+        <><div style={{display:'flex',alignItems:'center',gap:10,marginBottom:12}}><div style={{width:36,height:36,borderRadius:8,background:T.okB,display:'flex',alignItems:'center',justifyContent:'center'}}><IcCheck s={20} c={T.ok}/></div><div style={{fontSize:15,fontWeight:800,color:T.ok,fontFamily:T.hd}}>No Material Weakness</div></div><div style={{fontSize:12,color:T.t2}}>All controls operating effectively.</div></>}
+      </Card>
+    </div>
+    <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:14}}>
+      <Card><Sec icon={<IcAlert s={14} c={T.cr}/>}>Top Risks by Exposure</Sec>
+        {data.topRisks.slice(0,6).map((r,i)=><div key={i} style={{display:'flex',alignItems:'center',gap:10,padding:'7px 0',borderBottom:i<5?`1px solid ${T.bd}`:'none'}}>
+          <div style={{width:22,height:22,borderRadius:6,background:r.sev==='CRITICAL'?T.crB:`${T.gd}12`,display:'flex',alignItems:'center',justifyContent:'center',fontSize:10,fontWeight:800,color:r.sev==='CRITICAL'?T.cr:T.gd,fontFamily:T.mn}}>{i+1}</div>
+          <div style={{flex:1}}><div style={{fontSize:11,fontWeight:600,color:T.tx}}>{r.name}</div><div style={{fontSize:10,color:T.t3}}>{r.cat}</div></div>
+          <div style={{textAlign:'right'}}><div style={{fontSize:12,fontWeight:800,color:T.gd,fontFamily:T.hd}}>{fmt$(r.exp)}</div><div style={{fontSize:10,color:T.t3}}>{r.count} findings</div></div>
+        </div>)}
+      </Card>
+      <Card><Sec icon={<IcUsers s={14} c={T.gd}/>}>Vendor Exposure — Top 8</Sec>
+        <ResponsiveContainer width="100%" height={180}><BarChart data={vendorRows} layout="vertical"><CartesianGrid strokeDasharray="3 3" stroke={T.bd}/><XAxis type="number" tick={{fontSize:10,fill:T.t3}} tickFormatter={v=>fmt$(v)}/><YAxis type="category" dataKey="name" tick={{fontSize:9,fill:T.t1}} width={105}/><Tooltip formatter={v=>fmt$(v)}/>
+          <Bar dataKey="amount" name="Exposure" fill={T.gd} radius={[0,5,5,0]} barSize={13}/>
+        </BarChart></ResponsiveContainer>
+      </Card>
+    </div>
+  </div>;
+}
+
+// ═══ AUDIT ═══════════════════════════════════════════════════════
+function AuditView({data}){
+  const [eId,setEId]=useState(null);const [sc,setSc]=useState('all');
+  const bl=sc==='pay'?data.pBl:sc==='inv'?data.iBl:data.bl;
+  const soxMap={};data.bl.forEach(t=>{if(t.finding){const k=t.finding.sox;soxMap[k]=soxMap[k]||{...t.finding,count:0,exp:0};soxMap[k].count++;soxMap[k].exp+=(t.gross||t.amount);}});
+  const soxE=Object.values(soxMap).sort((a,b)=>b.exp-a.exp);
+  const xFlat=useCallback(()=>{dlCSV('Audit_Flat_'+fmtD(new Date())+'.csv',['Evidence','TX','Date','Type','Code','Finding','Sev','Category','Method','SOX','ISAE','PCAOB','Reg','DORA_Class','ISO_Msg','Word','Canonical','Steps','Violations','Amount','Gross','VoP','Proof_Hash','Chain_Hash','Counterparty','Heuristic_Score','MW'],data.bl.map(t=>[t.evidenceId,t.id,t.date,t.type,t.finding?.code,t.finding?.name,t.finding?.sev,t.finding?.cat,t.finding?.method,t.finding?.sox,t.finding?.isae,t.finding?.pcaob,t.finding?.reg,t.doraClass,t.iso20022?.msgType||'',t.word,t.cWord,t.rSteps,t.vRel,t.amount,t.gross||t.amount,t.vop?.result||'',t.proofHash,t.chainHash,t.type==='payment'?t.creditor.name:t.vendor?.name,t.heuristicScore,t.finding?.materialWeakness?'YES':'']));},[data]);
+  const xMatrix=useCallback(()=>{dlCSV('Control_Matrix_'+fmtD(new Date())+'.csv',['SOX','ISAE','PCAOB','Control','Finding','Method','DORA','Sev','Count','Exposure','Effective'],soxE.map(s=>[s.sox,s.isae,s.pcaob,s.ctrl,s.name,s.method,s.dora,s.sev,s.count,s.exp.toFixed(2),'No']));},[soxE]);
+  const xProof=useCallback(()=>{dlJSON('Proof_Chain_'+fmtD(new Date())+'.json',{metadata:{engine:'Hecke Platform v4.1',modules:['HFG v3.3','HIG v1.0','Heuristic v1.0'],algebra:'H₀(Sₙ)',proof:'Coq 433 lines',fp_algebraic:'0.00%',patterns:{algebraic:PP.length+IP.length,heuristic:HP.length},doi:['10.5281/zenodo.18609841','10.5281/zenodo.18642975'],period:'2025-12-01/2026-02-28'},findings:data.bl.map(t=>({evidence:t.evidenceId,tx:t.id,date:t.date,type:t.type,finding:t.finding,doraClass:t.doraClass,iso20022:t.iso20022,vop:t.vop,proof:{word:t.word,canonical:t.cWord,steps:t.rSteps,violations:t.vRel,hash:t.proofHash,chain:t.chainHash},amount:t.gross||t.amount}))});},[data]);
+  return <div style={{display:'flex',flexDirection:'column',gap:18}}>
+    <PageHero icon={<IcLock s={24} c={T.gdL}/>} title="Audit & Compliance" sub="SOX 404 · ISAE 3402 Type II · PCAOB AS 2201 · DORA EU 2022/2554">
+      <div style={{display:'flex',gap:8}}><Btn3D onClick={xFlat}><IcDown s={14} c="#fff"/> Flat File</Btn3D><Btn3D onClick={xMatrix} color="#2f4a7a"><IcFile s={14} c="#fff"/> Control Matrix</Btn3D><Btn3D onClick={xProof} color={T.gd}><IcLink s={14} c="#fff"/> Proof Chain</Btn3D></div>
+    </PageHero>
+    <div style={{display:'flex',gap:12,flexWrap:'wrap'}}><KPI label="Total Findings" value={data.bl.length} color={T.cr} icon={<IcShield s={18} c={T.cr}/>} accent={T.cr}/><KPI label="Heuristic Flags" value={data.fl.length} color={T.hr} icon={<IcAlert s={18} c={T.hr}/>} accent={T.hr}/><KPI label="Material Weakness" value={data.mw.length} color={data.mw.length?T.cr:T.ok} icon={data.mw.length?<IcAlert s={18} c={T.cr}/>:<IcCheck s={18} c={T.ok}/>} accent={data.mw.length?T.cr:T.ok}/><KPI label="Algebraic FP Rate" value="0.00%" color={T.ok} icon={<IcCheck s={18} c={T.ok}/>} accent={T.ok}/></div>
+    <Sec icon={<IcGrid s={16} c={T.gd}/>} sub="Control objectives · method · DORA classification">Control Matrix</Sec>
+    <Table cols={[{l:'SOX',w:'85px',mono:true,r:r=><span style={{fontWeight:700,color:T.nv}}>{r.sox}</span>},{l:'ISAE',w:'75px',mono:true,r:r=>r.isae},{l:'Control',w:'1fr',r:r=><div><div style={{fontWeight:600,color:T.tx,fontSize:11}}>{r.name}</div><div style={{fontSize:10,color:T.t3}}>{r.ctrl}</div></div>},{l:'Method',w:'80px',r:r=><MethodB m={r.method}/>},{l:'DORA',w:'65px',r:r=><Badge color={r.dora==='CRITICAL'?T.cr:r.dora==='HIGH'?T.hr:T.am}>{r.dora||'—'}</Badge>},{l:'#',w:'40px',mono:true,r:r=><span style={{fontWeight:700,color:T.cr}}>{r.count}</span>},{l:'Exposure',w:'85px',mono:true,r:r=><span style={{fontWeight:600,color:T.gd}}>{fmt$(r.exp)}</span>}]} data={soxE}/>
+    <Sec icon={<IcEye s={16} c={T.gd}/>} sub="Click row to expand · ISO 20022 · VoP · proof chain">Finding Register</Sec>
+    <div style={{display:'flex',gap:8,marginBottom:6}}>{[['all','All',data.bl.length],['pay','Payments',data.pBl.length],['inv','Invoices',data.iBl.length]].map(([k,l,n])=><TabBtn3D key={k} k={k} cur={sc} onClick={v=>{setSc(v);setEId(null);}} icon={k==='pay'?<IcCoin s={12}/>:k==='inv'?<IcFile s={12}/>:null}>{l} ({n})</TabBtn3D>)}</div>
+    <Table cols={[{l:'Date',w:'80px',mono:true,r:r=>r.date},{l:'ID',w:'100px',mono:true,r:r=>r.id},{l:'Method',w:'80px',r:r=><MethodB m={r.finding?.method}/>},{l:'Finding',w:'1fr',r:r=><span style={{fontWeight:600,color:T.tx,fontSize:11}}>{r.finding?.name}</span>},{l:'DORA',w:'60px',r:r=><Badge color={r.doraClass==='CRITICAL'?T.cr:r.doraClass==='HIGH'?T.hr:T.am}>{r.doraClass}</Badge>},{l:'Sev.',w:'70px',r:r=><SevB s={r.finding?.sev}/>},{l:'€',w:'90px',mono:true,r:r=><span style={{fontWeight:600}}>€{(r.gross||r.amount).toLocaleString('en',{minimumFractionDigits:0})}</span>}]} data={bl.slice(0,30)} onRow={r=>setEId(eId===r.id?null:r.id)} expId={eId}
+      renderExp={r=><div style={{display:'grid',gridTemplateColumns:'1fr 1fr 1fr',gap:16,fontSize:11,color:T.t1}}>
+        <div><div style={{fontSize:10,color:T.t3,fontFamily:T.mn,marginBottom:4,display:'flex',alignItems:'center',gap:4}}><IcShield s={10} c={T.t3}/>FINDING</div><div style={{lineHeight:1.8}}><strong>Category:</strong> {r.finding.cat}<br/><strong>Regulation:</strong> {r.finding.reg}<br/><strong>Risk:</strong> {r.finding.risk}<br/><strong>DORA:</strong> <span style={{color:r.doraClass==='CRITICAL'?T.cr:T.hr,fontWeight:700}}>{r.doraClass}</span>{r.finding.materialWeakness&&<><br/><Badge color={T.cr} bg={T.crB}>MATERIAL WEAKNESS</Badge></>}</div></div>
+        <div><div style={{fontSize:10,color:T.t3,fontFamily:T.mn,marginBottom:4,display:'flex',alignItems:'center',gap:4}}><IcFile s={10} c={T.t3}/>ISO 20022 + VoP</div><div style={{lineHeight:1.8}}>{r.iso20022?<><strong>Msg:</strong> <span style={{fontFamily:T.mn,fontSize:10}}>{r.iso20022.msgType}</span><br/><strong>MsgID:</strong> <span style={{fontFamily:T.mn,fontSize:10}}>{r.iso20022.msgId}</span><br/><strong>E2E:</strong> <span style={{fontFamily:T.mn,fontSize:10}}>{r.iso20022.endToEndId}</span></>:<span style={{color:T.t3}}>N/A (invoice)</span>}{r.vop&&<><br/><strong>VoP:</strong> <span style={{color:r.vop.result==='MATCH'?T.ok:r.vop.result==='CLOSE_MATCH'?T.am:T.cr,fontWeight:700}}>{r.vop.result}</span>{r.vop.result!=='MATCH'&&<> — {r.vop.registeredName}</>}</>}</div></div>
+        <div><div style={{fontSize:10,color:T.t3,fontFamily:T.mn,marginBottom:4,display:'flex',alignItems:'center',gap:4}}><IcLink s={10} c={T.t3}/>PROOF CHAIN</div><div style={{lineHeight:1.8,fontFamily:T.mn,fontSize:10}}><strong style={{fontFamily:T.sn}}>Evidence:</strong> {r.evidenceId}<br/><strong style={{fontFamily:T.sn}}>Proof:</strong> {r.proofHash}<br/><strong style={{fontFamily:T.sn}}>Chain:</strong> {r.chainHash}<br/><strong style={{fontFamily:T.sn}}>Word:</strong> {r.word} → <span style={{color:T.ok}}>{r.cWord}</span></div></div>
+      </div>}/>
+  </div>;
+}
+
+// ═══ ACCOUNTING ══════════════════════════════════════════════════
+function AcctView({data}){
+  const [tab,setTab]=useState('queue');
+  const q=[...data.bl,...data.fl].sort((a,b)=>(b.gross||b.amount)-(a.gross||a.amount));
+  const vR=Object.entries(data.vExp).map(([n,d])=>({name:n,...d})).sort((a,b)=>b.amount-a.amount);
+  const dR=Object.entries(data.dExp).map(([n,d])=>({name:n,...d})).sort((a,b)=>b.amount-a.amount);
+  const xQ=useCallback(()=>{dlCSV('Remediation_Queue.csv',['TX','Date','Type','Verdict','Counterparty','Finding','Sev','Amount','Gross','Dept','Manager','Status'],q.map(t=>[t.id,t.date,t.type,t.verdict,t.type==='payment'?t.creditor.name:t.vendor?.name,t.finding?.name||t.heuristicFlags?.[0]?.name||'—',t.finding?.sev||'MEDIUM',t.amount,t.gross||t.amount,t.costCenter?.dept||'',t.costCenter?.manager||'','PENDING']));},[q]);
+  return <div style={{display:'flex',flexDirection:'column',gap:18}}>
+    <PageHero icon={<IcFile s={24} c={T.gdL}/>} title="Accounting Operations" sub="Remediation queue · Vendor exposure · Department analysis · Aging">
+      <Btn3D onClick={xQ}><IcDown s={14} c="#fff"/> Export Queue</Btn3D>
+    </PageHero>
+    <div style={{display:'flex',gap:12,flexWrap:'wrap'}}><KPI label="Blocked (Proven)" value={data.bl.length} color={T.cr} icon={<IcShield s={18} c={T.cr}/>} accent={T.cr}/><KPI label="Flagged (Review)" value={data.fl.length} color={T.hr} icon={<IcAlert s={18} c={T.hr}/>} accent={T.hr}/><KPI label="Total Open" value={data.bl.length+data.fl.length} sub={fmt$(data.tExp)} icon={<IcCoin s={18} c={T.gd}/>} accent={T.gd}/><KPI label="Overdue" value={data.overdue.length} color={data.overdue.length?T.am:T.ok} icon={data.overdue.length?<IcAlert s={18} c={T.am}/>:<IcCheck s={18} c={T.ok}/>} accent={data.overdue.length?T.am:T.ok}/></div>
+    <div style={{display:'flex',gap:8}}>{[['queue','Remediation Queue',<IcFile s={13}/>],['vendor','By Vendor',<IcUsers s={13}/>],['dept','By Department',<IcGrid s={13}/>],['aging','Aging',<IcAlert s={13}/>]].map(([k,l,ic])=><TabBtn3D key={k} k={k} cur={tab} onClick={v=>setTab(v)} icon={ic}>{l}</TabBtn3D>)}</div>
+    {tab==='queue'&&<Table cols={[{l:'Date',w:'80px',mono:true,r:r=>r.date},{l:'ID',w:'100px',mono:true,r:r=>r.id},{l:'Verdict',w:'75px',r:r=><VerdictB v={r.verdict}/>},{l:'Counterparty',w:'1fr',r:r=><span style={{fontSize:11}}>{r.type==='payment'?r.creditor.name:r.vendor?.name}</span>},{l:'Finding',w:'120px',r:r=><span style={{fontSize:10,color:T.cr}}>{r.finding?.name||r.heuristicFlags?.[0]?.name||'—'}</span>},{l:'Method',w:'80px',r:r=><MethodB m={r.finding?.method||'HEURISTIC'}/>},{l:'€',w:'90px',mono:true,r:r=><span style={{fontWeight:700}}>€{(r.gross||r.amount).toLocaleString('en',{minimumFractionDigits:0})}</span>}]} data={q.slice(0,30)}/>}
+    {tab==='vendor'&&<Table cols={[{l:'Vendor',w:'1fr',r:r=><span style={{fontWeight:600}}>{r.name}</span>},{l:'#',w:'60px',mono:true,r:r=><span style={{fontWeight:700,color:T.cr}}>{r.count}</span>},{l:'Exposure',w:'100px',mono:true,r:r=><span style={{fontWeight:700,color:T.gd}}>{fmt$(r.amount)}</span>},{l:'',w:'1fr',r:r=><div style={{height:8,background:T.sf2,borderRadius:4,overflow:'hidden'}}><div style={{width:`${(r.amount/Math.max(...vR.map(v=>v.amount)))*100}%`,height:'100%',background:`linear-gradient(90deg,${T.gd},${T.gdL})`,borderRadius:4}}/></div>}]} data={vR}/>}
+    {tab==='dept'&&<Table cols={[{l:'Department',w:'1fr',r:r=><span style={{fontWeight:600}}>{r.name}</span>},{l:'#',w:'60px',mono:true,r:r=><span style={{fontWeight:700,color:T.cr}}>{r.count}</span>},{l:'Exposure',w:'100px',mono:true,r:r=><span style={{fontWeight:700,color:T.gd}}>{fmt$(r.amount)}</span>},{l:'',w:'1fr',r:r=><div style={{height:8,background:T.sf2,borderRadius:4,overflow:'hidden'}}><div style={{width:`${(r.amount/Math.max(...dR.map(v=>v.amount)))*100}%`,height:'100%',background:`linear-gradient(90deg,${T.nv2},${T.nvL})`,borderRadius:4}}/></div>}]} data={dR}/>}
+    {tab==='aging'&&(data.overdue.length===0?<Card><div style={{textAlign:'center',color:T.ok,padding:30}}><IcCheck s={28} c={T.ok}/><div style={{marginTop:8}}>No overdue items</div></div></Card>:
+    <Table cols={[{l:'Days',w:'50px',mono:true,r:r=><span style={{fontWeight:800,color:r.aging>60?T.cr:r.aging>30?T.am:T.t1}}>{r.aging}d</span>},{l:'Due',w:'85px',mono:true,r:r=>r.dueDate},{l:'Invoice',w:'100px',mono:true,r:r=>r.id},{l:'Vendor',w:'1fr',r:r=><span style={{fontSize:11}}>{r.vendor.name}</span>},{l:'Finding',w:'120px',r:r=><span style={{fontSize:10,color:T.cr}}>{r.finding?.name}</span>},{l:'Gross',w:'95px',mono:true,r:r=><span style={{fontWeight:700}}>€{r.gross.toLocaleString('en',{minimumFractionDigits:0})}</span>}]} data={data.overdue.slice(0,25)}/>)}
+  </div>;
+}
+
+// ═══ COVERAGE ════════════════════════════════════════════════════
+function CoverageView(){
+  const patternRadar=[{cat:'Process Integrity',algebraic:95,heuristic:30},{cat:'Identity Fraud',algebraic:0,heuristic:45},{cat:'Social Engineering',algebraic:0,heuristic:40},{cat:'AML/Sanctions',algebraic:15,heuristic:50},{cat:'Behavioral',algebraic:0,heuristic:65},{cat:'Multi-TX Correlation',algebraic:10,heuristic:55}];
+  return <div style={{display:'flex',flexDirection:'column',gap:20}}>
+    <PageHero icon={<IcEye s={24} c={T.gdL}/>} title="Coverage & Limitations" sub="Transparent disclosure · Detection scope · Known gaps · Regulatory tracking" accent="#4a8ccc"/>
+    <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:14}}>
+      <Card style={{borderTop:`3px solid ${T.ok}`}}><div style={{display:'flex',alignItems:'center',gap:8,marginBottom:14}}><div style={{width:32,height:32,borderRadius:8,background:T.okB,display:'flex',alignItems:'center',justifyContent:'center'}}><IcShield s={16} c={T.ok}/></div><span style={{fontSize:16,fontWeight:800,color:T.nv,fontFamily:T.hd}}>Algebraic Engine</span></div>
+        <div style={{fontSize:12,color:T.t1,lineHeight:1.9}}><strong>Method:</strong> 0-Hecke monoid H₀(Sₙ) word reduction via confluence.<br/><strong>Proof:</strong> Coq — 433 lines — verified confluence.<br/><strong>FP:</strong> 0.00% (mathematical guarantee).<br/><strong>Patterns:</strong> {PP.length+IP.length} proven.<br/><strong>Latency:</strong> Sub-10µs. <strong>ISO 20022:</strong> pacs.008, pacs.002, pain.001.<br/><strong>Scope:</strong> Process-integrity violations only.</div></Card>
+      <Card style={{borderTop:`3px solid ${T.hr}`}}><div style={{display:'flex',alignItems:'center',gap:8,marginBottom:14}}><div style={{width:32,height:32,borderRadius:8,background:T.hrB,display:'flex',alignItems:'center',justifyContent:'center'}}><IcAlert s={16} c={T.hr}/></div><span style={{fontSize:16,fontWeight:800,color:T.nv,fontFamily:T.hd}}>Heuristic Engine</span></div>
+        <div style={{fontSize:12,color:T.t1,lineHeight:1.9}}><strong>Method:</strong> Behavioral scoring — velocity, VoP, geography.<br/><strong>Proof:</strong> None — statistical. Subject to FP.<br/><strong>FP:</strong> Configurable threshold (score ≥ 60).<br/><strong>Patterns:</strong> {HP.length} heuristic flags.<br/><strong>VoP:</strong> IPR 2024/886 Art. 5c.<br/><strong>Scope:</strong> Behavioral anomalies, identity risk signals.</div></Card>
+    </div>
+    <Card><Sec icon={<IcChart s={16} c={T.gd}/>}>Coverage by Fraud Category</Sec>
+      <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:20,alignItems:'center'}}>
+        <ResponsiveContainer width="100%" height={250}><RadarChart data={patternRadar}><PolarGrid stroke={T.bd}/><PolarAngleAxis dataKey="cat" tick={{fontSize:10,fill:T.t1}}/><PolarRadiusAxis angle={90} domain={[0,100]} tick={{fontSize:9,fill:T.t3}}/><Radar name="Algebraic" dataKey="algebraic" stroke={T.ok} fill={T.ok} fillOpacity={.15} strokeWidth={2.5}/><Radar name="Heuristic" dataKey="heuristic" stroke={T.hr} fill={T.hr} fillOpacity={.15} strokeWidth={2}/></RadarChart></ResponsiveContainer>
+        <div style={{fontSize:12,color:T.t1,lineHeight:2}}><div style={{display:'flex',gap:8,alignItems:'center',marginBottom:8}}><div style={{width:14,height:3,background:T.ok,borderRadius:2}}/><span style={{fontWeight:700,color:T.ok}}>Algebraic</span> — provably complete within scope</div><div style={{display:'flex',gap:8,alignItems:'center',marginBottom:12}}><div style={{width:14,height:3,background:T.hr,borderRadius:2}}/><span style={{fontWeight:700,color:T.hr}}>Heuristic</span> — coverage varies by category</div><div style={{fontSize:11,color:T.t2,lineHeight:1.7}}>Algebraic detection excels at process integrity. Heuristic scoring extends to behavioral and identity fraud types.</div></div>
+      </div>
+    </Card>
+    <Card style={{borderLeft:`4px solid ${T.am}`}}>
+      <Sec icon={<IcAlert s={16} c={T.am}/>}>Known Limitations</Sec>
+      <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:18}}>
+        <div><div style={{fontSize:12,fontWeight:700,color:T.cr,marginBottom:8}}>Not Detected (Algebraic)</div>{['APP fraud (canonical word)','Account takeover (valid credentials)','Synthetic identity fraud','First-party / friendly fraud','Money laundering layering','Card-not-present fraud','Crypto-asset fraud'].map((g,i)=><div key={i} style={{fontSize:11,color:T.t1,padding:'4px 0',display:'flex',gap:6,alignItems:'center'}}><span style={{color:T.cr,fontSize:10}}>✗</span>{g}</div>)}</div>
+        <div><div style={{fontSize:12,fontWeight:700,color:T.hr,marginBottom:8}}>Partially Addressed (Heuristic)</div>{['APP fraud → behavioral score','ATO → session anomaly signal','Velocity → frequency threshold','Cross-border → geographic scoring','VoP → IPR-mandated check','Clustering → multi-TX correlation'].map((g,i)=><div key={i} style={{fontSize:11,color:T.t1,padding:'4px 0',display:'flex',gap:6,alignItems:'center'}}><span style={{color:T.hr,fontSize:10}}>△</span>{g}</div>)}</div>
+      </div>
+    </Card>
+    <Sec icon={<IcGrid s={16} c={T.gd}/>} sub="Complete catalog: algebraic (proven) + heuristic (behavioral)">Full Pattern Catalog ({PP.length+IP.length+HP.length} patterns)</Sec>
+    <div style={{borderRadius:12,border:`1px solid ${T.bd}`,overflow:'hidden',boxShadow:'0 1px 4px rgba(0,0,0,.04)'}}>
+      <div style={{display:'grid',gridTemplateColumns:'55px 1fr 90px 1fr 65px',padding:'11px 18px',background:T.sf2,borderBottom:`1px solid ${T.bd}`,gap:8}}>{['Code','Name','Method','Regulation','DORA'].map(h=><div key={h} style={{fontSize:10,fontWeight:700,color:T.t3,fontFamily:T.mn,textTransform:'uppercase',letterSpacing:'.08em'}}>{h}</div>)}</div>
+      <div style={{maxHeight:380,overflowY:'auto'}}>{[...PP,...IP,...HP].map((p,i)=><div key={i} style={{display:'grid',gridTemplateColumns:'55px 1fr 90px 1fr 65px',padding:'9px 18px',borderBottom:`1px solid ${T.bd}`,gap:8,background:i%2?T.sf2:'transparent'}}>
+        <div style={{fontSize:11,fontWeight:700,color:T.nv,fontFamily:T.mn}}>{p.code}</div>
+        <div><div style={{fontSize:11,fontWeight:600,color:T.tx}}>{p.name}</div><div style={{fontSize:10,color:T.t3}}>{p.cat}</div></div>
+        <div><MethodB m={p.method}/></div>
+        <div style={{fontSize:10,color:T.t2,fontFamily:T.mn}}>{p.reg}</div>
+        <div><Badge color={p.dora==='CRITICAL'?T.cr:p.dora==='HIGH'?T.hr:p.dora==='MEDIUM'?T.am:T.t3}>{p.dora}</Badge></div>
+      </div>)}</div>
+    </div>
+  </div>;
+}
+
+// ═══ MAIN ═══════════════════════════════════════════════════════
+function App(){
+  const data=useData();const [tab,setTab]=useState('home');
+  return <div style={{minHeight:'100vh',background:T.bg,color:T.tx,fontFamily:T.sn}}>
+    <link href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@300;400;600;700;800;900&family=Fira+Code:wght@400;600&display=swap" rel="stylesheet"/>
+    <style>{`@keyframes hkpulse{0%,100%{opacity:1}50%{opacity:.4}} .hk-pulse{animation:hkpulse 2s ease-in-out infinite}`}</style>
+    {/* HEADER — large logo + name */}
+    <div style={{background:`linear-gradient(135deg,${T.nv} 0%,${T.nv2} 70%,#263f6a 100%)`,padding:'0 32px',borderBottom:'2px solid rgba(212,175,55,.2)'}}>
+      <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',height:72,flexWrap:'wrap',gap:8}}>
+        <div style={{display:'flex',alignItems:'center',gap:14}}>
+          <Logo size={46}/>
+          <div>
+            <div style={{fontSize:20,fontWeight:900,color:'#fff',fontFamily:T.hd,letterSpacing:'-.02em'}}>Hecke Enterprise Console</div>
+            <div style={{fontSize:10,color:T.gdL,fontWeight:700,letterSpacing:'.14em',marginTop:1}}>CERTAINTY LAYER — v4.1</div>
+          </div>
+        </div>
+        <div style={{display:'flex',gap:4}}>
+          {[{id:'home',l:'Overview',ic:<IcChart s={13}/>},{id:'audit',l:'Audit',ic:<IcLock s={13}/>},{id:'acct',l:'Accounting',ic:<IcFile s={13}/>},{id:'coverage',l:'Coverage',ic:<IcEye s={13}/>}].map(t=><button key={t.id} onClick={()=>setTab(t.id)} style={{display:'flex',alignItems:'center',gap:6,padding:'7px 16px',borderRadius:10,border:'none',cursor:'pointer',background:tab===t.id?'rgba(212,175,55,.18)':'transparent',color:tab===t.id?T.gdL:'rgba(255,255,255,.5)',fontSize:12,fontWeight:tab===t.id?700:500,fontFamily:T.sn,transition:'all .15s',boxShadow:tab===t.id?'0 1px 0 rgba(212,175,55,.3) inset':'none'}} onMouseOver={e=>{if(tab!==t.id)e.currentTarget.style.background='rgba(255,255,255,.05)';}} onMouseOut={e=>{if(tab!==t.id)e.currentTarget.style.background='transparent';}}>{t.ic}{t.l}</button>)}
+        </div>
+      </div>
+    </div>
+    {/* Sub-bar */}
+    <div style={{background:T.w,borderBottom:`1px solid ${T.bd}`,padding:'7px 32px',display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:6}}>
+      <div style={{fontSize:11,color:T.t2,display:'flex',alignItems:'center',gap:8}}><div className="hk-pulse" style={{width:7,height:7,borderRadius:'50%',background:T.ok}}/> Period: <strong style={{color:T.tx}}>1 Dec 2025 – 28 Feb 2026</strong> · {data.all.length} TX · <span style={{color:T.ok,fontWeight:700}}>{data.bl.length} blocked</span> · <span style={{color:T.hr,fontWeight:700}}>{data.fl.length} flagged</span></div>
+      <div style={{display:'flex',gap:10,fontSize:10,fontFamily:T.mn,color:T.t3}}><span>HFG v3.3</span><span style={{color:T.bd}}>·</span><span>HIG v1.0</span><span style={{color:T.bd}}>·</span><span style={{color:T.hr}}>Heuristic v1.0</span><span style={{color:T.bd}}>·</span><span style={{color:T.ok,fontWeight:600}}>FP(alg): 0.00%</span><span style={{color:T.bd}}>·</span><span>VoP: IPR 2024/886</span></div>
+    </div>
+    {/* Content */}
+    <div style={{padding:'24px 32px',maxWidth:1320,margin:'0 auto'}}>
+      {tab==='home'&&<HomeView data={data}/>}
+      {tab==='audit'&&<AuditView data={data}/>}
+      {tab==='acct'&&<AcctView data={data}/>}
+      {tab==='coverage'&&<CoverageView/>}
+    </div>
+    {/* Footer */}
+    <div style={{padding:'16px 32px',borderTop:`1px solid ${T.bd}`,background:T.w,display:'flex',alignItems:'center',justifyContent:'center',gap:10}}>
+      <Logo size={20}/><div style={{fontSize:10,color:T.t3,fontFamily:T.mn}}>© 2026 S. F. Lefort · SFL Consulting · Herstal, Belgium · DOI: 10.5281/zenodo.18609841 · 10.5281/zenodo.18642975 · CC BY 4.0</div>
+    </div>
+  </div>;
+}
+
+const root=ReactDOM.createRoot(document.getElementById('root'));
+root.render(React.createElement(App));
+</script>
+<script>
+window.addEventListener('load',function(){setTimeout(function(){if(typeof Recharts==='undefined'){document.getElementById('root').innerHTML='<div style="padding:50px;text-align:center;font-family:system-ui"><h2 style="color:#be3125">CDN Loading Error</h2><p style="color:#6b7c96;margin:12px 0">Required libraries failed to load.</p><button onclick="location.reload()" style="padding:10px 24px;border-radius:10px;border:none;background:#111d35;color:white;cursor:pointer;font-size:13px;font-weight:600">Reload</button></div>';}},8000);});
+</script>
+</body>
+</html>
